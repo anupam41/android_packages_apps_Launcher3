@@ -23,14 +23,17 @@ import static com.android.launcher3.preview.PreviewSurfaceRenderer.KEY_VIEW_HEIG
 import static com.android.launcher3.preview.PreviewSurfaceRenderer.KEY_VIEW_WIDTH;
 import static com.android.launcher3.preview.PreviewSurfaceRenderer.MIN_BITMAP_GENERATION_DELAY_MS;
 import static com.android.launcher3.util.Executors.MAIN_EXECUTOR;
+import static com.android.launcher3.util.Executors.MODEL_EXECUTOR;
 import static com.android.launcher3.util.Executors.UI_HELPER_EXECUTOR;
 
 import static java.util.Objects.requireNonNullElse;
 import static java.util.concurrent.CompletableFuture.delayedExecutor;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
+import android.Manifest;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.graphics.Bitmap;
@@ -50,6 +53,7 @@ import com.android.launcher3.InvariantDeviceProfile;
 import com.android.launcher3.LauncherAppState;
 import com.android.launcher3.LauncherModel;
 import com.android.launcher3.LauncherPrefs;
+import com.android.launcher3.icons.InstalledIconPack;
 import com.android.launcher3.dagger.ApplicationContext;
 import com.android.launcher3.dagger.LauncherAppSingleton;
 import com.android.launcher3.deviceprofile.parser.GridOption;
@@ -123,6 +127,9 @@ public class GridCustomizationsProxy implements ProxyProvider {
     public static final String KEY_DEFAULT_GRID = "/default_grid";
     public static final String SET_SHAPE = "/shape";
 
+    private static final String METHOD_SUPPORTS_WORKSPACE_RESET = "supports_workspace_reset";
+    private static final String METHOD_RESET_WORKSPACE = "reset_workspace";
+    private static final String KEY_SUCCESS = "success";
     private static final String METHOD_GET_PREVIEW = "get_preview";
     public static final String METHOD_GET_PREVIEW_BITMAP = "get_preview_bitmap";
 
@@ -342,10 +349,87 @@ public class GridCustomizationsProxy implements ProxyProvider {
     @Override
     public Bundle call(@NonNull String method, String arg, Bundle extras) {
         return switch (method) {
+            case METHOD_SUPPORTS_WORKSPACE_RESET -> workspaceResetResult(
+                    mContext.checkCallingPermission(Manifest.permission.BIND_WALLPAPER)
+                            == PackageManager.PERMISSION_GRANTED);
+            case METHOD_RESET_WORKSPACE -> resetWorkspace();
+            case "list_icon_packs" -> listIconPacks();
+            case "select_icon_pack" -> selectIconPack(arg);
             case METHOD_GET_PREVIEW -> getPreview(extras);
             case METHOD_GET_PREVIEW_BITMAP -> getPreviewBitmap(extras);
             default -> null;
         };
+    }
+
+    private Bundle listIconPacks() {
+        Bundle result = new Bundle();
+        var packages = InstalledIconPack.packages(mContext);
+        var labels = new java.util.ArrayList<String>();
+        for (String pack : packages) {
+            try {
+                labels.add(mContext.getPackageManager().getApplicationLabel(
+                        mContext.getPackageManager().getApplicationInfo(pack, 0)).toString());
+            } catch (PackageManager.NameNotFoundException e) {
+                labels.add(pack);
+            }
+        }
+        result.putStringArrayList("packages", packages);
+        result.putStringArrayList("labels", labels);
+        result.putString("selected", InstalledIconPack.selected(mContext));
+        return result;
+    }
+
+    private Bundle selectIconPack(String pack) {
+        mContext.enforceCallingPermission(Manifest.permission.BIND_WALLPAPER,
+                "Selecting an icon pack requires BIND_WALLPAPER");
+        if (pack == null || (!pack.isEmpty()
+                && !InstalledIconPack.packages(mContext).contains(pack))) {
+            return workspaceResetResult(false);
+        }
+        try {
+            boolean saved = MODEL_EXECUTOR.submit(() -> {
+                boolean committed = mContext.getSharedPreferences(
+                        InstalledIconPack.PREFERENCES, Context.MODE_PRIVATE).edit()
+                        .putString(InstalledIconPack.SELECTION, pack).commit();
+                if (committed) {
+                    LauncherAppState app = LauncherAppState.getInstance(mContext);
+                    app.getIconCache().clearMemoryCache();
+                    MAIN_EXECUTOR.execute(() -> app.getModel().reloadIfActive("selectIconPack"));
+                }
+                return committed;
+            }).get();
+            return workspaceResetResult(saved);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException e) {
+            Log.e(TAG, "Could not select icon pack", e);
+        }
+        return workspaceResetResult(false);
+    }
+
+    private Bundle resetWorkspace() {
+        mContext.enforceCallingPermission(Manifest.permission.BIND_WALLPAPER,
+                "Resetting the launcher workspace requires BIND_WALLPAPER");
+        LauncherModel model = LauncherAppState.getInstance(mContext).getModel();
+        try {
+            MODEL_EXECUTOR.submit(() -> {
+                model.getModelDbController().createEmptyDB();
+                MAIN_EXECUTOR.execute(() -> model.reloadIfActive("resetWorkspace"));
+            }).get();
+            return workspaceResetResult(true);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            Log.e(TAG, "Interrupted while resetting workspace", e);
+        } catch (ExecutionException e) {
+            Log.e(TAG, "Could not reset workspace", e);
+        }
+        return workspaceResetResult(false);
+    }
+
+    private static Bundle workspaceResetResult(boolean success) {
+        Bundle result = new Bundle();
+        result.putBoolean(KEY_SUCCESS, success);
+        return result;
     }
 
     private Bundle getPreviewBitmap(Bundle request) {

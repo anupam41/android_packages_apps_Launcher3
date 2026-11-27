@@ -57,6 +57,23 @@ constructor(
 ) : LauncherIconProvider(ctx, themeManager), PluginListener<IconProcessorPlugin> {
 
     init {
+        val packReceiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: android.content.Intent) {
+                if (intent.data?.schemeSpecificPart != InstalledIconPack.selected(ctx)) return
+                MODEL_EXECUTOR.execute {
+                    iconCacheProvider.get().clearMemoryCache()
+                    modelProvider.get().reloadIfActive("iconPackPackageChanged")
+                }
+            }
+        }
+        val packFilter = android.content.IntentFilter().apply {
+            addAction(android.content.Intent.ACTION_PACKAGE_ADDED)
+            addAction(android.content.Intent.ACTION_PACKAGE_REMOVED)
+            addAction(android.content.Intent.ACTION_PACKAGE_REPLACED)
+            addDataScheme("package")
+        }
+        ctx.registerReceiver(packReceiver, packFilter)
+        lifecycle.addCloseable { ctx.unregisterReceiver(packReceiver) }
         pluginManagerWrapper.addPluginListener(this, IconProcessorPlugin::class.java)
         lifecycle.addCloseable { pluginManagerWrapper.removePluginListener(this) }
     }
@@ -67,6 +84,7 @@ constructor(
         mSystemState.withAdditionalValues(
             (appInfo.sourceDir?.hashCode() ?: 0).toString(),
             appInfo.longVersionCode.toString(),
+            InstalledIconPack.state(mContext),
         )
 
     override fun loadPackageIcon(
@@ -74,6 +92,8 @@ constructor(
         appInfo: ApplicationInfo,
         density: Int,
     ): Drawable? {
+        InstalledIconPack.icon(mContext, info, density)?.let { return it }
+
         fun Drawable.preprocess(resId: Int) =
             processor?.preprocessDrawable(this, resId, appInfo) ?: this
 
