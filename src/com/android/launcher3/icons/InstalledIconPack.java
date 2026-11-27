@@ -20,6 +20,7 @@ import android.util.Xml;
 import org.xmlpull.v1.XmlPullParser;
 
 import java.io.InputStream;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
@@ -35,6 +36,7 @@ public final class InstalledIconPack {
     private static String sMask;
     private static String sOverlay;
     private static float sScale = 1f;
+    private static final Map<String, String> sCalendars = new HashMap<>();
     private static final Map<String, String> sIcons = new HashMap<>();
 
     private InstalledIconPack() {}
@@ -69,7 +71,28 @@ public final class InstalledIconPack {
         refresh(context);
         if (sResources == null || item.name == null) return null;
         ComponentName component = new ComponentName(item.packageName, item.name);
-        return drawable(context, sIcons.get(component.flattenToString()), density);
+        String key = component.flattenToString();
+        String prefix = sCalendars.get(key);
+        if (prefix != null) {
+            Drawable calendar = drawable(context, prefix + LocalDate.now().getDayOfMonth(), density);
+            if (calendar != null) return calendar;
+        }
+        return drawable(context, sIcons.get(key), density);
+    }
+
+    public static synchronized String cacheState(Context context, String packageName) {
+        refresh(context);
+        for (String component : sCalendars.keySet()) {
+            if (component.startsWith(packageName + "/")) {
+                return sState + ":" + LocalDate.now();
+            }
+        }
+        return sState;
+    }
+
+    public static synchronized boolean hasCalendars(Context context) {
+        refresh(context);
+        return !sCalendars.isEmpty();
     }
 
     private static void refresh(Context context) {
@@ -77,6 +100,7 @@ public final class InstalledIconPack {
         if (!state.equals(sState)) {
             sState = state;
             sIcons.clear();
+            sCalendars.clear();
             sBackgrounds.clear();
             sMask = null;
             sOverlay = null;
@@ -159,6 +183,7 @@ public final class InstalledIconPack {
             sResources = resources;
         } catch (Exception e) {
             sIcons.clear();
+            sCalendars.clear();
             sBackgrounds.clear();
             sMask = null;
             sOverlay = null;
@@ -193,18 +218,23 @@ public final class InstalledIconPack {
                     }
                     continue;
                 case "item":
+                case "calendar":
                     break;
                 default:
                     continue;
             }
             String component = parser.getAttributeValue(null, "component");
-            String drawable = parser.getAttributeValue(null, "drawable");
-            if (component == null || drawable == null) continue;
+            boolean calendar = "calendar".equals(parser.getName());
+            String drawable = parser.getAttributeValue(null, calendar ? "prefix" : "drawable");
+            if (component == null || drawable == null || drawable.isEmpty()) continue;
             if (component.startsWith("ComponentInfo{") && component.endsWith("}")) {
                 component = component.substring(14, component.length() - 1);
             }
             ComponentName name = ComponentName.unflattenFromString(component);
-            if (name != null) sIcons.put(name.flattenToString(), drawable);
+            if (name != null) {
+                Map<String, String> icons = calendar ? sCalendars : sIcons;
+                icons.put(name.flattenToString(), drawable);
+            }
         }
     }
 }

@@ -74,6 +74,28 @@ constructor(
         }
         ctx.registerReceiver(packReceiver, packFilter)
         lifecycle.addCloseable { ctx.unregisterReceiver(packReceiver) }
+        var lastDate = java.time.LocalDate.now()
+        val dateReceiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: android.content.Intent) {
+                val date = java.time.LocalDate.now()
+                if (date == lastDate) return
+                lastDate = date
+                MODEL_EXECUTOR.execute {
+                    if (InstalledIconPack.hasCalendars(ctx)) {
+                        iconCacheProvider.get().clearMemoryCache()
+                        modelProvider.get().reloadIfActive("iconPackCalendarDateChanged")
+                    }
+                }
+            }
+        }
+        val dateFilter = android.content.IntentFilter().apply {
+            addAction(android.content.Intent.ACTION_DATE_CHANGED)
+            addAction(android.content.Intent.ACTION_TIME_CHANGED)
+            addAction(android.content.Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(android.content.Intent.ACTION_TIME_TICK)
+        }
+        ctx.registerReceiver(dateReceiver, dateFilter)
+        lifecycle.addCloseable { ctx.unregisterReceiver(dateReceiver) }
         pluginManagerWrapper.addPluginListener(this, IconProcessorPlugin::class.java)
         lifecycle.addCloseable { pluginManagerWrapper.removePluginListener(this) }
     }
@@ -84,7 +106,7 @@ constructor(
         mSystemState.withAdditionalValues(
             (appInfo.sourceDir?.hashCode() ?: 0).toString(),
             appInfo.longVersionCode.toString(),
-            "appfilter-v2:" + InstalledIconPack.state(mContext),
+            "appfilter-v3:" + InstalledIconPack.cacheState(mContext, appInfo.packageName),
         )
 
     override fun loadPackageIcon(
