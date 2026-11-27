@@ -84,7 +84,7 @@ constructor(
         mSystemState.withAdditionalValues(
             (appInfo.sourceDir?.hashCode() ?: 0).toString(),
             appInfo.longVersionCode.toString(),
-            InstalledIconPack.state(mContext),
+            "appfilter-v2:" + InstalledIconPack.state(mContext),
         )
 
     override fun loadPackageIcon(
@@ -94,8 +94,10 @@ constructor(
     ): Drawable? {
         InstalledIconPack.icon(mContext, info, density)?.let { return it }
 
-        fun Drawable.preprocess(resId: Int) =
-            processor?.preprocessDrawable(this, resId, appInfo) ?: this
+        fun Drawable.preprocess(resId: Int): Drawable {
+            val processed = processor?.preprocessDrawable(this, resId, appInfo) ?: this
+            return InstalledIconPack.decorate(mContext, appInfo.packageName, processed, density)
+        }
 
         try {
             val resources = mContext.packageManager.getResourcesForApplication(appInfo)

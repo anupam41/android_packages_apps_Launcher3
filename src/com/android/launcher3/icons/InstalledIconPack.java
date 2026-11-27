@@ -7,6 +7,13 @@ import android.content.pm.PackageItemInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.content.res.XmlResourceParser;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
+import android.graphics.Rect;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.util.Xml;
 
@@ -24,6 +31,10 @@ public final class InstalledIconPack {
     public static final String SELECTION = "package";
     private static String sState = "";
     private static Resources sResources;
+    private static final ArrayList<String> sBackgrounds = new ArrayList<>();
+    private static String sMask;
+    private static String sOverlay;
+    private static float sScale = 1f;
     private static final Map<String, String> sIcons = new HashMap<>();
 
     private InstalledIconPack() {}
@@ -55,22 +66,78 @@ public final class InstalledIconPack {
     }
 
     public static synchronized Drawable icon(Context context, PackageItemInfo item, int density) {
+        refresh(context);
+        if (sResources == null || item.name == null) return null;
+        ComponentName component = new ComponentName(item.packageName, item.name);
+        return drawable(context, sIcons.get(component.flattenToString()), density);
+    }
+
+    private static void refresh(Context context) {
         String state = state(context);
         if (!state.equals(sState)) {
             sState = state;
             sIcons.clear();
+            sBackgrounds.clear();
+            sMask = null;
+            sOverlay = null;
+            sScale = 1f;
             sResources = null;
             if (!state.isEmpty()) load(context, selected(context));
         }
-        if (sResources == null || item.name == null) return null;
-        ComponentName component = new ComponentName(item.packageName, item.name);
-        String drawable = sIcons.get(component.flattenToString());
-        if (drawable == null) return null;
+    }
+
+    private static Drawable drawable(Context context, String name, int density) {
+        if (sResources == null || name == null) return null;
         try {
-            int id = sResources.getIdentifier(drawable, "drawable", selected(context));
+            int id = sResources.getIdentifier(name, "drawable", selected(context));
             return id == 0 ? null : sResources.getDrawableForDensity(id, density, null);
         } catch (Resources.NotFoundException e) {
             return null;
+        }
+    }
+
+    /** Applies ADW fallback decorations to an unmapped app icon. */
+    public static synchronized Drawable decorate(
+            Context context, String packageName, Drawable original, int density) {
+        refresh(context);
+        if (sResources == null) return original;
+        String backgroundName = sBackgrounds.isEmpty() ? null
+                : sBackgrounds.get(Math.floorMod(packageName.hashCode(), sBackgrounds.size()));
+        Drawable background = drawable(context, backgroundName, density);
+        Drawable mask = drawable(context, sMask, density);
+        Drawable overlay = drawable(context, sOverlay, density);
+        if (background == null && mask == null && overlay == null && sScale == 1f) {
+            return original;
+        }
+        int size = Math.max(1, Math.min(1024, Math.round(
+                48f * (density > 0 ? density : context.getResources()
+                        .getDisplayMetrics().densityDpi) / 160f)));
+        Bitmap output = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(output);
+        draw(canvas, background, 0, size);
+        int layer = canvas.saveLayer(0, 0, size, size, null);
+        int inset = Math.round(size * (1f - sScale) / 2f);
+        draw(canvas, original, inset, size);
+        if (mask != null) {
+            Paint erase = new Paint(Paint.ANTI_ALIAS_FLAG);
+            erase.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_OUT));
+            int maskLayer = canvas.saveLayer(0, 0, size, size, erase);
+            draw(canvas, mask, 0, size);
+            canvas.restoreToCount(maskLayer);
+        }
+        canvas.restoreToCount(layer);
+        draw(canvas, overlay, 0, size);
+        return new BitmapDrawable(context.getResources(), output);
+    }
+
+    private static void draw(Canvas canvas, Drawable drawable, int inset, int size) {
+        if (drawable == null) return;
+        Rect bounds = new Rect(drawable.getBounds());
+        try {
+            drawable.setBounds(inset, inset, size - inset, size - inset);
+            drawable.draw(canvas);
+        } finally {
+            drawable.setBounds(bounds);
         }
     }
 
@@ -92,14 +159,44 @@ public final class InstalledIconPack {
             sResources = resources;
         } catch (Exception e) {
             sIcons.clear();
+            sBackgrounds.clear();
+            sMask = null;
+            sOverlay = null;
+            sScale = 1f;
             sResources = null;
         }
     }
 
     private static void parse(XmlPullParser parser) throws Exception {
         while (parser.next() != XmlPullParser.END_DOCUMENT) {
-            if (parser.getEventType() != XmlPullParser.START_TAG
-                    || !"item".equals(parser.getName())) continue;
+            if (parser.getEventType() != XmlPullParser.START_TAG) continue;
+            switch (parser.getName()) {
+                case "iconback":
+                    for (int i = 0; i < parser.getAttributeCount(); i++) {
+                        if (parser.getAttributeName(i).startsWith("img")) {
+                            sBackgrounds.add(parser.getAttributeValue(i));
+                        }
+                    }
+                    continue;
+                case "iconmask":
+                    sMask = parser.getAttributeValue(null, "img1");
+                    continue;
+                case "iconupon":
+                    sOverlay = parser.getAttributeValue(null, "img1");
+                    continue;
+                case "scale":
+                    try {
+                        float scale = Float.parseFloat(parser.getAttributeValue(null, "factor"));
+                        if (Float.isFinite(scale) && scale > 0f && scale <= 1f) sScale = scale;
+                    } catch (NumberFormatException | NullPointerException e) {
+                        // Retain the default size if this pack has an invalid scale.
+                    }
+                    continue;
+                case "item":
+                    break;
+                default:
+                    continue;
+            }
             String component = parser.getAttributeValue(null, "component");
             String drawable = parser.getAttributeValue(null, "drawable");
             if (component == null || drawable == null) continue;
